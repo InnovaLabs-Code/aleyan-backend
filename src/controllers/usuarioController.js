@@ -1,4 +1,5 @@
 const { supabase } = require('../config/supabase');
+const crypto = require('crypto');
 
 // Obtener lista para la tabla
 const obtenerUsuarios = async () => {
@@ -125,4 +126,64 @@ const actualizarUsuario = async (datos) => {
   return userData;
 };
 
-module.exports = { obtenerUsuarios, crearUsuario, alternarEstadoUsuario, actualizarUsuario };
+// Genera una contraseña temporal con mayúscula, minúscula, dígito y símbolo.
+const generarPasswordTemporal = () => {
+  const base = crypto.randomBytes(9).toString('base64url');
+  const sufijo = `${crypto.randomInt(10)}Aa!`;
+  return `${base}${sufijo}`;
+};
+
+// Restablece la contraseña en Supabase Auth. Los errores se propagan para que
+// la ruta responda con un mensaje claro en lugar de silenciarlos.
+const resetearPassword = async (datos) => {
+  const id = datos?.id;
+  if (id === undefined || id === null || id === '') {
+    throw new Error('Falta el identificador del usuario');
+  }
+
+  const { data: perfil, error: perfilError } = await supabase
+    .from('users')
+    .select('id, email')
+    .eq('id', id)
+    .single();
+
+  if (perfilError || !perfil) throw new Error('Usuario no encontrado');
+  if (!perfil.email) throw new Error('El usuario no tiene correo registrado');
+
+  let pagina = 1;
+  let authUser = null;
+  const normalizado = String(perfil.email).trim().toLowerCase();
+
+  while (!authUser) {
+    const { data: authData, error: authError } = await supabase.auth.admin.listUsers({
+      page: pagina,
+      perPage: 1000,
+    });
+    if (authError) throw new Error(authError.message);
+
+    const usuariosAuth = authData?.users || [];
+    authUser = usuariosAuth.find(
+      (usuario) => String(usuario.email || '').trim().toLowerCase() === normalizado,
+    );
+    if (authUser || usuariosAuth.length < 1000) break;
+    pagina += 1;
+  }
+
+  if (!authUser) throw new Error('Usuario no encontrado en Supabase Auth');
+
+  const passwordTemporal = generarPasswordTemporal();
+  const { error: updateError } = await supabase.auth.admin.updateUserById(authUser.id, {
+    password: passwordTemporal,
+  });
+  if (updateError) throw new Error(updateError.message);
+
+  return { email: perfil.email, temporaryPassword: passwordTemporal };
+};
+
+module.exports = {
+  obtenerUsuarios,
+  crearUsuario,
+  alternarEstadoUsuario,
+  actualizarUsuario,
+  resetearPassword,
+};

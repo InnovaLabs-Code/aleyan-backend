@@ -1,6 +1,17 @@
 const express = require('express');
 const router = express.Router();
-const { obtenerUsuarios, crearUsuario, alternarEstadoUsuario, actualizarUsuario } = require('../controllers/usuarioController');
+const {
+  obtenerUsuarios,
+  crearUsuario,
+  alternarEstadoUsuario,
+  actualizarUsuario,
+  resetearPassword,
+} = require('../controllers/usuarioController');
+const {
+  protegerCreacion,
+  protegerActualizacion,
+  protegerReset,
+} = require('../middlewares/adminEscalation');
 
 // GET: Lista de usuarios
 router.get('/', async (req, res) => {
@@ -13,7 +24,7 @@ router.get('/', async (req, res) => {
 });
 
 // POST: Nuevo usuario
-router.post('/', async (req, res) => {
+router.post('/', protegerCreacion, async (req, res) => {
   try {
     const nuevoUsuario = await crearUsuario(req.body);
     return res.status(201).json({ success: true, data: nuevoUsuario, message: 'Usuario creado exitosamente' });
@@ -23,18 +34,28 @@ router.post('/', async (req, res) => {
 });
 
 // PUT: Actualizar usuario completo o alternar estado rápido
-router.put('/', async (req, res) => {
+router.put('/', protegerActualizacion, async (req, res) => {
   try {
     // Si el objeto body trae la propiedad 'name', viene del Modal (Edición completa)
     if (req.body.name) {
       const usuarioActualizado = await actualizarUsuario(req.body);
       return res.status(200).json({ success: true, data: usuarioActualizado });
-    } 
+    }
     // Si no trae 'name', es el Switch de la tabla (Estado rápido)
     else {
-      const usuarioActualizado = await alternarEstadoUsuario(req.body); 
+      const usuarioActualizado = await alternarEstadoUsuario(req.body);
       return res.status(200).json({ success: true, data: usuarioActualizado });
     }
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// POST: Restablecer contraseña (Supabase Auth)
+router.post('/reset', protegerReset, async (req, res) => {
+  try {
+    const resultado = await resetearPassword(req.body);
+    return res.status(200).json({ success: true, data: resultado });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }

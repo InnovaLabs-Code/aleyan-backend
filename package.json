@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test test/security.test.js"
   },
   "keywords": [],
   "author": "",
@@ -16,5 +16,8 @@
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
     "express": "^5.3.0"
+  },
+  "devDependencies": {
+    "supertest": "^7.3.2"
   }
 }
