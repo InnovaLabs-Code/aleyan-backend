@@ -14,7 +14,16 @@ router.post('/', async (req, res) => {
     return res.status(200).json({ success: true, data: datosAcceso });
     
   } catch (error) {
-    return res.status(401).json({ success: false, message: error.message });
+    // 403: cuenta inexistente o inactiva. El mensaje es genérico para no
+    // revelar si el correo existe. 500: fallo de infraestructura.
+    const status = Number(error.status) || 401;
+    const message =
+      status === 403
+        ? 'No autorizado'
+        : status === 500
+          ? 'Error interno del servidor'
+          : 'Correo o contraseña incorrectos';
+    return res.status(status).json({ success: false, message });
   }
 });
 

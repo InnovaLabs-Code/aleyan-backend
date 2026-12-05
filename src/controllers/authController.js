@@ -13,11 +13,12 @@ const iniciarSesion = async (email, password) => {
   const { data: userData, error: userError } = await supabase
     .from('users')
     .select(`
-      id, 
-      full_name, 
+      id,
+      is_active,
+      full_name,
       user_roles (
-        roles ( 
-          name, 
+        roles (
+          name,
           code,
           role_permissions (
             permissions ( code, action, module )
@@ -28,7 +29,19 @@ const iniciarSesion = async (email, password) => {
     .eq('email', email)
     .single();
 
-  if (userError) throw new Error('Usuario no configurado en el sistema core');
+  // Sin perfil en core.users o perfil desactivado: no se entrega token.
+  // Se distingue "no existe" (PGRST116) de un fallo real de infraestructura.
+  if (userError) {
+    const error = new Error('No autorizado');
+    error.status = userError.code === 'PGRST116' ? 403 : 500;
+    throw error;
+  }
+
+  if (!userData || userData.is_active !== true) {
+    const error = new Error('No autorizado');
+    error.status = 403;
+    throw error;
+  }
 
   // 3. Limpiar y aplanar los datos para que el Frontend de React los lea fácil
   const roles = [];

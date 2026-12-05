@@ -12,6 +12,7 @@ const {
   protegerActualizacion,
   protegerReset,
 } = require('../middlewares/adminEscalation');
+const { noStore } = require('../middlewares/noStore');
 
 // GET: Lista de usuarios
 router.get('/', async (req, res) => {
@@ -51,8 +52,9 @@ router.put('/', protegerActualizacion, async (req, res) => {
   }
 });
 
-// POST: Restablecer contraseña (Supabase Auth)
-router.post('/reset', protegerReset, async (req, res) => {
+// POST: Restablecer contraseña (Supabase Auth).
+// La respuesta contiene la contraseña temporal: nunca debe cachearse.
+router.post('/reset', protegerReset, noStore, async (req, res) => {
   try {
     const resultado = await resetearPassword(req.body);
     return res.status(200).json({ success: true, data: resultado });

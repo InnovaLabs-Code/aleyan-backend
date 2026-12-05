@@ -17,7 +17,14 @@ require.cache[supabaseConfigPath] = {
     supabase: {
       auth: {
         getUser: async () => ({ data: { user: null }, error: new Error('mock only') }),
-        admin: {},
+        signInWithPassword: async () => ({
+          data: { session: { access_token: 'mock-token' } },
+          error: null,
+        }),
+        admin: {
+          listUsers: async () => ({ data: { users: [] }, error: null }),
+          updateUserById: async () => ({ data: {}, error: null }),
+        },
       },
       from: () => {
         throw new Error('Supabase mock should not be called by these tests');
@@ -32,7 +39,8 @@ const express = require('express');
 const request = require('supertest');
 
 const identity = require('../src/services/identityService');
-const { corsMiddleware } = require('../src/middlewares/cors');
+const { supabase } = require('../src/config/supabase');
+const { corsMiddleware, construirOrigenes } = require('../src/middlewares/cors');
 const { autenticar } = require('../src/middlewares/auth');
 const { autorizar } = require('../src/middlewares/authorization');
 const {
@@ -40,7 +48,10 @@ const {
   protegerActualizacion,
   protegerReset,
 } = require('../src/middlewares/adminEscalation');
+const { noStore } = require('../src/middlewares/noStore');
 const consultas = require('../src/routes/consultas');
+const loginRouter = require('../src/routes/login');
+const { resetearPassword } = require('../src/controllers/usuarioController');
 
 const OK = (req, res) => res.status(200).json({ success: true, data: {} });
 
@@ -66,6 +77,23 @@ const crearApp = () => {
 };
 
 const app = crearApp();
+
+// App separada para probar el router real de login sin alterar el stub usado
+// por el resto de pruebas de autorización.
+const appAuth = express();
+appAuth.use(corsMiddleware);
+appAuth.use(express.json());
+appAuth.use(autenticar);
+appAuth.use(autorizar);
+appAuth.use('/api/login', loginRouter);
+
+const cadenaPerfil = (respuesta) => ({
+  select: () => ({
+    eq: () => ({
+      single: async () => respuesta,
+    }),
+  }),
+});
 
 const actor = (opciones = {}) => ({
   roles: opciones.roles || [{ id: 2, code: 'ALMACEN', name: 'Gestor de Almacen' }],
@@ -310,11 +338,20 @@ test('/api/permisos GET y POST con rol ADMIN responden 200', async (t) => {
 test('OPTIONS desde origen permitido no exige JWT y devuelve CORS', async () => {
   const res = await request(app)
     .options('/api/almacenes')
-    .set('Origin', 'http://localhost:5173')
+    .set('Origin', 'http://localhost:8080')
     .set('Access-Control-Request-Method', 'GET');
   assert.equal(res.status, 204);
-  assert.equal(res.headers['access-control-allow-origin'], 'http://localhost:5173');
+  assert.equal(res.headers['access-control-allow-origin'], 'http://localhost:8080');
   assert.match(res.headers['access-control-allow-headers'], /Authorization/i);
+});
+
+test('en producción no se permite localhost', () => {
+  const produccion = construirOrigenes('production');
+  assert.equal(produccion.has('https://core.aleyansac.com'), true);
+  assert.equal(produccion.has('http://localhost:8080'), false);
+
+  const desarrollo = construirOrigenes('development');
+  assert.equal(desarrollo.has('http://localhost:8080'), true);
 });
 
 test('OPTIONS desde origen no permitido no habilita CORS', async () => {
@@ -328,6 +365,105 @@ test('OPTIONS desde origen no permitido no habilita CORS', async () => {
 test('POST /api/login es público', async () => {
   const res = await request(app).post('/api/login').send({});
   assert.equal(res.status, 200);
+});
+
+test('login de cuenta inactiva responde 403 genérico y no entrega token', async (t) => {
+  t.mock.method(supabase.auth, 'signInWithPassword', async () => ({
+    data: { session: { access_token: 'token-que-no-debe-salir' } },
+    error: null,
+  }));
+  t.mock.method(supabase, 'from', () =>
+    cadenaPerfil({
+      data: { id: 1, is_active: false, user_roles: [] },
+      error: null,
+    }),
+  );
+
+  const res = await request(appAuth)
+    .post('/api/login')
+    .send({ email: 'inactivo@example.com', password: 'secreto' });
+
+  assert.equal(res.status, 403);
+  assert.equal(res.body.message, 'No autorizado');
+  assert.equal(res.body.data, undefined);
+  assert.equal(JSON.stringify(res.body).includes('token-que-no-debe-salir'), false);
+});
+
+test('login sin perfil en core.users responde 403 genérico y no entrega token', async (t) => {
+  t.mock.method(supabase.auth, 'signInWithPassword', async () => ({
+    data: { session: { access_token: 'token-que-no-debe-salir' } },
+    error: null,
+  }));
+  t.mock.method(supabase, 'from', () =>
+    cadenaPerfil({
+      data: null,
+      error: { code: 'PGRST116', message: 'no rows returned' },
+    }),
+  );
+
+  const res = await request(appAuth)
+    .post('/api/login')
+    .send({ email: 'nadie@example.com', password: 'secreto' });
+
+  assert.equal(res.status, 403);
+  assert.equal(res.body.message, 'No autorizado');
+  assert.equal(JSON.stringify(res.body).includes('token-que-no-debe-salir'), false);
+});
+
+test('login de cuenta activa entrega token', async (t) => {
+  t.mock.method(supabase.auth, 'signInWithPassword', async () => ({
+    data: { session: { access_token: 'token-valido' } },
+    error: null,
+  }));
+  t.mock.method(supabase, 'from', () =>
+    cadenaPerfil({
+      data: {
+        id: 7,
+        is_active: true,
+        full_name: 'Usuario Activo',
+        user_roles: [{ roles: { name: 'Administrador General', code: 'ADMIN', role_permissions: [] } }],
+      },
+      error: null,
+    }),
+  );
+
+  const res = await request(appAuth)
+    .post('/api/login')
+    .send({ email: 'activo@example.com', password: 'secreto' });
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.token, 'token-valido');
+});
+
+test('la respuesta de reset no se cachea', async () => {
+  const appReset = express();
+  appReset.post('/reset', noStore, OK);
+
+  const res = await request(appReset).post('/reset').send({});
+  assert.equal(res.headers['cache-control'], 'no-store');
+});
+
+test('resetearPassword no registra la contraseña temporal', async (t) => {
+  const registros = [];
+  const espias = ['log', 'info', 'debug', 'warn', 'error'].map((metodo) =>
+    t.mock.method(console, metodo, (...args) => registros.push(JSON.stringify(args))),
+  );
+
+  t.mock.method(supabase, 'from', () =>
+    cadenaPerfil({ data: { id: 9, email: 'user@example.com' }, error: null }),
+  );
+  t.mock.method(supabase.auth.admin, 'listUsers', async () => ({
+    data: { users: [{ id: 'auth-9', email: 'User@Example.com' }] },
+    error: null,
+  }));
+  t.mock.method(supabase.auth.admin, 'updateUserById', async () => ({ data: {}, error: null }));
+
+  const resultado = await resetearPassword({ id: 9 });
+
+  assert.equal(resultado.email, 'user@example.com');
+  assert.equal(typeof resultado.temporaryPassword, 'string');
+  assert.ok(resultado.temporaryPassword.length > 0);
+  assert.equal(registros.some((salida) => salida.includes(resultado.temporaryPassword)), false);
 });
 
 test('ruta o método sin entrada en el mapa responde 403', async (t) => {

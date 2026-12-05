@@ -1,9 +1,20 @@
 // Archivo: src/middlewares/cors.js
 const cors = require('cors');
 
-// Producción y el origen local de Vite. vite.config no fija un puerto
-// explícito, por lo que se usa el puerto por defecto de Vite (5173).
-const ORIGENES_PERMITIDOS = new Set(['https://core.aleyansac.com', 'http://localhost:5173']);
+// Orígenes de navegador permitidos. El frontend no define `server.port` en
+// vite.config.ts; el config de Lovable (@lovable.dev/vite-tanstack-config)
+// fija el servidor de desarrollo en 8080 (y el sandbox exige ese puerto).
+// Por eso el origen local es http://localhost:8080, no 5173.
+const ORIGEN_PRODUCCION = 'https://core.aleyansac.com';
+const ORIGEN_LOCAL = 'http://localhost:8080';
+
+const construirOrigenes = (entorno = process.env.NODE_ENV) => {
+  const origenes = [ORIGEN_PRODUCCION];
+  if (entorno !== 'production') origenes.push(ORIGEN_LOCAL);
+  return new Set(origenes);
+};
+
+const ORIGENES_PERMITIDOS = construirOrigenes();
 
 const validarOrigen = (origin, callback) => {
   // Sin Origin (curl, server-to-server) no es una petición CORS de navegador.
@@ -19,4 +30,4 @@ const corsMiddleware = cors({
   preflightContinue: false,
 });
 
-module.exports = { corsMiddleware, ORIGENES_PERMITIDOS };
+module.exports = { corsMiddleware, construirOrigenes, ORIGENES_PERMITIDOS };
