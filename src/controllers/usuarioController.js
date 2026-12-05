@@ -60,13 +60,13 @@ const crearUsuario = async (datos) => {
 };
 
 // Alternar el estado (Activo/Inactivo) desde el Switch de la tabla
-const alternarEstadoUsuario = async (datos) => {
+const alternarEstadoUsuario = async (datos, objetivo) => {
   const isActive = datos.status === 'activo';
 
   const { data, error } = await supabase
     .from('users')
     .update({ is_active: isActive })
-    .eq('id', datos.id)
+    .eq('id', objetivo.id)
     .select()
     .single();
 
@@ -75,8 +75,30 @@ const alternarEstadoUsuario = async (datos) => {
   return data;
 };
 
+// Busca el usuario de Supabase Auth usando coincidencia de email sin distinguir mayúsculas.
+const buscarUsuarioAuthPorEmail = async (email) => {
+  let pagina = 1;
+  const normalizado = String(email || '').trim().toLowerCase();
+
+  while (normalizado) {
+    const { data: authData, error: authError } = await supabase.auth.admin.listUsers({
+      page: pagina,
+      perPage: 1000,
+    });
+    if (authError) throw new Error(authError.message);
+
+    const usuariosAuth = authData?.users || [];
+    const authUser = usuariosAuth.find(
+      (usuario) => String(usuario.email || '').trim().toLowerCase() === normalizado,
+    );
+    if (authUser || usuariosAuth.length < 1000) return authUser || null;
+    pagina += 1;
+  }
+  return null;
+};
+
 // Actualizar usuario completo (Perfil y Contraseña) desde el modal
-const actualizarUsuario = async (datos) => {
+const actualizarUsuario = async (datos, objetivo, rolResuelto) => {
   // 1. Actualizamos el perfil público en tu tabla 'users'
   const { data: userData, error: userError } = await supabase
     .from('users')
@@ -86,41 +108,26 @@ const actualizarUsuario = async (datos) => {
       phone: datos.phone,
       is_active: datos.status === 'activo'
     })
-    .eq('id', datos.id)
+    .eq('id', objetivo.id)
     .select()
     .single();
 
   if (userError) throw new Error(userError.message);
 
   // 2. ACTUALIZACIÓN DE ROLES
-  if (datos.role) {
-    const { data: roleData } = await supabase
-      .from('roles')
-      .select('id')
-      .eq('name', datos.role)
-      .single();
-
-    if (roleData) {
-      // Borramos el rol antiguo del usuario y asignamos el nuevo
-      await supabase.from('user_roles').delete().eq('user_id', userData.id);
-      await supabase.from('user_roles').insert([{ user_id: userData.id, role_id: roleData.id }]);
-    }
+  if (rolResuelto) {
+    await supabase.from('user_roles').delete().eq('user_id', userData.id);
+    await supabase.from('user_roles').insert([{ user_id: userData.id, role_id: rolResuelto.id }]);
   }
 
-  // 3. Si escribiste una nueva contraseña en el modal, la actualizamos en Supabase Auth
-  if (datos.password && datos.password.trim() !== "") {
-    // Buscamos el ID interno de Auth usando el correo del usuario
-    const { data: authData } = await supabase.auth.admin.listUsers();
-    const authUser = authData?.users?.find(u => u.email === datos.email);
-    
-    if (authUser) {
-      // Reemplazamos la contraseña vieja por la nueva
-      const { error: passError } = await supabase.auth.admin.updateUserById(
-        authUser.id,
-        { password: datos.password }
-      );
-      if (passError) console.error("Error al actualizar contraseña:", passError.message);
-    }
+  if (datos.password && datos.password.trim() !== '') {
+    const authUser = await buscarUsuarioAuthPorEmail(userData.email);
+    if (!authUser) throw new Error('Usuario no encontrado en Supabase Auth');
+
+    const { error: passError } = await supabase.auth.admin.updateUserById(authUser.id, {
+      password: datos.password,
+    });
+    if (passError) throw new Error(passError.message);
   }
 
   return userData;
@@ -135,40 +142,16 @@ const generarPasswordTemporal = () => {
 
 // Restablece la contraseña en Supabase Auth. Los errores se propagan para que
 // la ruta responda con un mensaje claro en lugar de silenciarlos.
-const resetearPassword = async (datos) => {
-  const id = datos?.id;
+const resetearPassword = async (datos, objetivo) => {
+  const id = objetivo?.id;
   if (id === undefined || id === null || id === '') {
-    throw new Error('Falta el identificador del usuario');
+    throw new Error('Usuario no encontrado');
   }
 
-  const { data: perfil, error: perfilError } = await supabase
-    .from('users')
-    .select('id, email')
-    .eq('id', id)
-    .single();
-
-  if (perfilError || !perfil) throw new Error('Usuario no encontrado');
+  const perfil = objetivo;
   if (!perfil.email) throw new Error('El usuario no tiene correo registrado');
 
-  let pagina = 1;
-  let authUser = null;
-  const normalizado = String(perfil.email).trim().toLowerCase();
-
-  while (!authUser) {
-    const { data: authData, error: authError } = await supabase.auth.admin.listUsers({
-      page: pagina,
-      perPage: 1000,
-    });
-    if (authError) throw new Error(authError.message);
-
-    const usuariosAuth = authData?.users || [];
-    authUser = usuariosAuth.find(
-      (usuario) => String(usuario.email || '').trim().toLowerCase() === normalizado,
-    );
-    if (authUser || usuariosAuth.length < 1000) break;
-    pagina += 1;
-  }
-
+  const authUser = await buscarUsuarioAuthPorEmail(perfil.email);
   if (!authUser) throw new Error('Usuario no encontrado en Supabase Auth');
 
   const passwordTemporal = generarPasswordTemporal();

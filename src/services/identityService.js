@@ -99,6 +99,30 @@ const obtenerRolPorNombreOCode = async (valor) => {
   return (porNombre && porNombre[0]) || null;
 };
 
+// Obtiene perfil y roles de una cuenta por su id para autorizar operaciones sensibles.
+const obtenerUsuarioPorId = async (usuarioId) => {
+  const { data, error } = await supabase
+    .from('users')
+    .select('id, email, is_active, user_roles ( roles ( id, code, name ) )')
+    .eq('id', usuarioId)
+    .single();
+
+  if (error) throw error;
+  return data;
+};
+
+const contarAdministradoresActivos = async () => {
+  const { data, error } = await supabase
+    .from('users')
+    .select('id, user_roles!inner ( roles!inner ( code, is_active ) )')
+    .eq('is_active', true)
+    .eq('user_roles.roles.code', 'ADMIN')
+    .eq('user_roles.roles.is_active', true);
+
+  if (error) throw error;
+  return (data || []).length;
+};
+
 // Indica si un usuario tiene el rol ADMIN, consultando la BD por su id.
 const usuarioTieneRolAdmin = async (usuarioId) => {
   if (usuarioId === undefined || usuarioId === null || usuarioId === '') return false;
@@ -118,5 +142,7 @@ module.exports = {
   buscarPerfilPorEmail,
   cargarRolesYPermisos,
   obtenerRolPorNombreOCode,
+  obtenerUsuarioPorId,
+  contarAdministradoresActivos,
   usuarioTieneRolAdmin,
 };

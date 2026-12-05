@@ -39,12 +39,12 @@ router.put('/', protegerActualizacion, async (req, res) => {
   try {
     // Si el objeto body trae la propiedad 'name', viene del Modal (Edición completa)
     if (req.body.name) {
-      const usuarioActualizado = await actualizarUsuario(req.body);
+      const usuarioActualizado = await actualizarUsuario(req.body, req.objetivo, req.rolResuelto);
       return res.status(200).json({ success: true, data: usuarioActualizado });
     }
     // Si no trae 'name', es el Switch de la tabla (Estado rápido)
     else {
-      const usuarioActualizado = await alternarEstadoUsuario(req.body);
+      const usuarioActualizado = await alternarEstadoUsuario(req.body, req.objetivo);
       return res.status(200).json({ success: true, data: usuarioActualizado });
     }
   } catch (error) {
@@ -56,7 +56,7 @@ router.put('/', protegerActualizacion, async (req, res) => {
 // La respuesta contiene la contraseña temporal: nunca debe cachearse.
 router.post('/reset', protegerReset, noStore, async (req, res) => {
   try {
-    const resultado = await resetearPassword(req.body);
+    const resultado = await resetearPassword(req.body, req.objetivo);
     return res.status(200).json({ success: true, data: resultado });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });

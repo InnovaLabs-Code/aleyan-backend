@@ -52,6 +52,7 @@ const { noStore } = require('../src/middlewares/noStore');
 const consultas = require('../src/routes/consultas');
 const loginRouter = require('../src/routes/login');
 const { resetearPassword } = require('../src/controllers/usuarioController');
+const usuariosRouter = require('../src/routes/usuarios');
 
 const OK = (req, res) => res.status(200).json({ success: true, data: {} });
 
@@ -76,7 +77,48 @@ const crearApp = () => {
   return app;
 };
 
+const chain = (result) => {
+  const query = {
+    select: () => query,
+    update: () => query,
+    insert: async () => ({ data: null, error: null }),
+    delete: () => query,
+    eq: () => query,
+    single: async () => result,
+  };
+  return query;
+};
+
+const mockUsuarioEscrituras = (t, perfil) => {
+  t.mock.method(supabase, 'from', (tabla) => {
+    if (tabla === 'users') return chain({ data: perfil, error: null });
+    return chain({ data: null, error: null });
+  });
+};
+
+const actorAdminOperativo = (t, permisos = ['USUARIOS_EDITAR']) =>
+  mockSesion(t, {
+    roles: [{ id: 4, code: 'JEFE-ADMINISTRADOR', name: 'Jefe Administrador' }],
+    permisos,
+  });
+
 const app = crearApp();
+
+const crearAppUsuariosReal = () => {
+  const appUsuarios = express();
+  appUsuarios.use(express.json());
+  appUsuarios.use(autenticar);
+  appUsuarios.use(autorizar);
+  appUsuarios.use('/api/usuarios', usuariosRouter);
+  return appUsuarios;
+};
+const appUsuariosReal = crearAppUsuariosReal();
+
+// App para probar el middleware de autenticación con Supabase simulado.
+const appRateLimit = express();
+appRateLimit.use(express.json());
+appRateLimit.use(autenticar);
+appRateLimit.get('/api/almacenes', OK);
 
 // App separada para probar el router real de login sin alterar el stub usado
 // por el resto de pruebas de autorización.
@@ -288,7 +330,11 @@ test('actor ADMIN puede asignar el rol ADMIN', async (t) => {
 
 test('actor no ADMIN no puede editar una cuenta ADMIN', async (t) => {
   mockSesion(t, { permisos: ['USUARIOS_EDITAR'] });
-  t.mock.method(identity, 'usuarioTieneRolAdmin', async () => true);
+  t.mock.method(identity, 'obtenerUsuarioPorId', async () => ({
+    id: 9,
+    is_active: true,
+    user_roles: [{ roles: { code: 'ADMIN' } }],
+  }));
   const res = await conToken(
     request(app).put('/api/usuarios').send({ id: 9, status: 'inactivo' }),
   );
@@ -303,14 +349,23 @@ test('POST /api/usuarios/reset sin USUARIOS_EDITAR responde 403', async (t) => {
 
 test('actor no ADMIN puede resetear una cuenta no ADMIN con USUARIOS_EDITAR', async (t) => {
   mockSesion(t, { permisos: ['USUARIOS_EDITAR'] });
-  t.mock.method(identity, 'usuarioTieneRolAdmin', async () => false);
+  t.mock.method(identity, 'obtenerUsuarioPorId', async () => ({
+    id: 9,
+    email: 'normal@example.com',
+    is_active: true,
+    user_roles: [],
+  }));
   const res = await conToken(request(app).post('/api/usuarios/reset').send({ id: 9 }));
   assert.equal(res.status, 200);
 });
 
 test('actor no ADMIN no puede resetear la contraseña de una cuenta ADMIN', async (t) => {
   mockSesion(t, { permisos: ['USUARIOS_EDITAR'] });
-  t.mock.method(identity, 'usuarioTieneRolAdmin', async () => true);
+  t.mock.method(identity, 'obtenerUsuarioPorId', async () => ({
+    id: 9,
+    is_active: true,
+    user_roles: [{ roles: { code: 'ADMIN' } }],
+  }));
   const res = await conToken(request(app).post('/api/usuarios/reset').send({ id: 9 }));
   assert.equal(res.status, 403);
 });
@@ -365,6 +420,111 @@ test('OPTIONS desde origen no permitido no habilita CORS', async () => {
 test('POST /api/login es público', async () => {
   const res = await request(app).post('/api/login').send({});
   assert.equal(res.status, 200);
+});
+
+test('PUT autentica password contra el perfil objetivo, no el email del body', async (t) => {
+  actorAdminOperativo(t);
+  t.mock.method(identity, 'obtenerUsuarioPorId', async () => ({
+    id: 10,
+    email: 'objetivo@example.com',
+    is_active: true,
+    user_roles: [],
+  }));
+  t.mock.method(identity, 'obtenerRolPorNombreOCode', async () => null);
+  mockUsuarioEscrituras(t, { id: 10, email: 'objetivo@example.com' });
+  t.mock.method(supabase.auth.admin, 'listUsers', async () => ({
+    data: { users: [
+      { id: 'uid-objetivo', email: 'objetivo@example.com' },
+      { id: 'uid-admin', email: 'admin@example.com' },
+    ] },
+    error: null,
+  }));
+  const updateAuth = t.mock.method(supabase.auth.admin, 'updateUserById', async () => ({ data: {}, error: null }));
+
+  const res = await conToken(request(appUsuariosReal).put('/api/usuarios').send({
+    id: 10,
+    name: 'Objetivo',
+    lastName: 'Usuario',
+    status: 'activo',
+    email: 'admin@example.com',
+    password: 'nueva-clave-segura',
+  }));
+
+  assert.equal(res.status, 200);
+  assert.equal(updateAuth.mock.calls.length, 1);
+  assert.equal(updateAuth.mock.calls[0].arguments[0], 'uid-objetivo');
+});
+
+test('PUT no permite a un actor JEFE-ADMINISTRADOR editar un ADMIN', async (t) => {
+  actorAdminOperativo(t);
+  t.mock.method(identity, 'obtenerUsuarioPorId', async () => ({
+    id: 10,
+    email: 'admin@example.com',
+    is_active: true,
+    user_roles: [{ roles: { code: 'ADMIN' } }],
+  }));
+  const updateAuth = t.mock.method(supabase.auth.admin, 'updateUserById', async () => ({ data: {}, error: null }));
+
+  const res = await conToken(request(appUsuariosReal).put('/api/usuarios').send({
+    id: 10,
+    name: 'Admin',
+    lastName: 'Usuario',
+    status: 'activo',
+    email: 'admin@example.com',
+    password: 'nueva-clave-segura',
+  }));
+
+  assert.equal(res.status, 403);
+  assert.equal(updateAuth.mock.calls.length, 0);
+});
+
+test('PUT y reset sin id responden 400', async (t) => {
+  actorAdminOperativo(t);
+  const put = await conToken(request(appUsuariosReal).put('/api/usuarios').send({ status: 'activo' }));
+  const reset = await conToken(request(appUsuariosReal).post('/api/usuarios/reset').send({}));
+  assert.equal(put.status, 400);
+  assert.equal(reset.status, 400);
+});
+
+test('no permite desactivar ni quitar rol al último ADMIN activo', async (t) => {
+  mockSesion(t, {
+    roles: [{ id: 1, code: 'ADMIN', name: 'Administrador General' }],
+    permisos: ['USUARIOS_EDITAR'],
+  });
+  t.mock.method(identity, 'obtenerUsuarioPorId', async () => ({
+    id: 10,
+    email: 'admin@example.com',
+    is_active: true,
+    user_roles: [{ roles: { code: 'ADMIN' } }],
+  }));
+  t.mock.method(identity, 'obtenerRolPorNombreOCode', async (valor) =>
+    valor ? { id: 2, code: 'ALMACEN', name: 'Almacén' } : null,
+  );
+  t.mock.method(identity, 'contarAdministradoresActivos', async () => 1);
+
+  const desactivar = await conToken(request(appUsuariosReal).put('/api/usuarios').send({
+    id: 10,
+    status: 'inactivo',
+  }));
+  const quitarRol = await conToken(request(appUsuariosReal).put('/api/usuarios').send({
+    id: 10,
+    name: 'Admin',
+    lastName: 'Usuario',
+    status: 'activo',
+    role: 'ALMACEN',
+  }));
+
+  assert.equal(desactivar.status, 400);
+  assert.equal(quitarRol.status, 400);
+  assert.match(desactivar.body.message, /administrador activo/i);
+});
+
+test('error 429 de getUser responde 500', async (t) => {
+  const error = new Error('rate limited');
+  error.status = 429;
+  t.mock.method(identity, 'verificarToken', async () => { throw error; });
+  const res = await conToken(request(appRateLimit).get('/api/almacenes'));
+  assert.equal(res.status, 500);
 });
 
 test('login de cuenta inactiva responde 403 genérico y no entrega token', async (t) => {
@@ -449,18 +609,21 @@ test('resetearPassword no registra la contraseña temporal', async (t) => {
     t.mock.method(console, metodo, (...args) => registros.push(JSON.stringify(args))),
   );
 
-  t.mock.method(supabase, 'from', () =>
-    cadenaPerfil({ data: { id: 9, email: 'user@example.com' }, error: null }),
-  );
+  t.mock.method(identity, 'obtenerUsuarioPorId', async () => ({
+    id: 9,
+    email: 'normal@example.com',
+    is_active: true,
+    user_roles: [],
+  }));
   t.mock.method(supabase.auth.admin, 'listUsers', async () => ({
-    data: { users: [{ id: 'auth-9', email: 'User@Example.com' }] },
+    data: { users: [{ id: 'auth-9', email: 'normal@example.com' }] },
     error: null,
   }));
   t.mock.method(supabase.auth.admin, 'updateUserById', async () => ({ data: {}, error: null }));
+  const objetivo = { id: 9, email: 'normal@example.com' };
+  const resultado = await resetearPassword({ id: 9 }, objetivo);
 
-  const resultado = await resetearPassword({ id: 9 });
-
-  assert.equal(resultado.email, 'user@example.com');
+  assert.equal(resultado.email, 'normal@example.com');
   assert.equal(typeof resultado.temporaryPassword, 'string');
   assert.ok(resultado.temporaryPassword.length > 0);
   assert.equal(registros.some((salida) => salida.includes(resultado.temporaryPassword)), false);

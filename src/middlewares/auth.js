@@ -33,7 +33,7 @@ const autenticar = async (req, res, next) => {
   } catch (error) {
     // Solo errores de autenticación 4xx del proveedor significan token
     // rechazado. Error de red, timeout o estado desconocido es infraestructura.
-    if (error && Number(error.status) >= 400 && Number(error.status) < 500) {
+    if (error && [400, 401, 403].includes(Number(error.status))) {
       return responderError(res, 401, 'Token inválido o expirado');
     }
     return responderError(res, 500, 'Error interno del servidor');
